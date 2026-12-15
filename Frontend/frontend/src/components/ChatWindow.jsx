@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import { Orbit, Menu, Sparkles, Plus, Copy, Check, RotateCcw, Square, ArrowDown, LayoutDashboard, Gamepad2, ClipboardList, MessageCircle, BookOpen } from "lucide-react";
-import { sendChatMessage, getSessionHistory, getChatLimit } from "../api/client";
+import { sendChatMessage, getSessionHistory, getChatLimit, getChatStandards } from "../api/client";
 import ProfileMenu from "./ProfileMenu";
 import AmbientBackground from "./AmbientBackground";
 import { useTypewriter } from "./Usetypewriter";
@@ -360,13 +360,36 @@ export default function ChatWindow({
     });
   }
 
+  // Teachers and admins have no class of their own: they choose which class to ask
+  // about, or "All classes" (the default), so they never have to pick one first.
+  const isStaff = currentRole === "TEACHER" || currentRole === "ADMIN";
+  const standardKey = `learnmate.chatStandard.${currentUser}`;
+  const [standard, setStandardState] = useState(() => {
+    try { return localStorage.getItem(standardKey) || ""; } catch { return ""; }
+  });
+  const [standards, setStandards] = useState([]);
+  function setStandard(value) {
+    setStandardState(value);
+    try { localStorage.setItem(standardKey, value); } catch { /* storage unavailable */ }
+  }
+  useEffect(() => {
+    if (!isStaff) return;
+    getChatStandards()
+      .then((list) => {
+        setStandards(list);
+        // A remembered class that no longer has material falls back to "All classes".
+        setStandardState((cur) => (cur && !list.includes(cur) ? "" : cur));
+      })
+      .catch(() => setStandards([]));
+  }, [isStaff]);
+
   const performSend = useCallback(
     async (query, materialIds) => {
       const token = ++requestTokenRef.current;
       setIsLoading(true);
 
       try {
-        const response = await sendChatMessage({ query, sessionId, materialIds });
+        const response = await sendChatMessage({ query, sessionId, materialIds, standard: isStaff ? standard : undefined });
         if (token !== requestTokenRef.current) return; // stopped or superseded
 
         if (!sessionId && response.sessionId) {
@@ -406,7 +429,7 @@ export default function ChatWindow({
         refreshAllowance();
       }
     },
-    [sessionId, onSessionCreated, refreshAllowance]
+    [sessionId, onSessionCreated, refreshAllowance, isStaff, standard]
   );
 
   // A question sent from elsewhere (e.g. "Practise" on a weak chapter): ask it once
@@ -614,6 +637,7 @@ export default function ChatWindow({
                     preselected={materialPromptOf(m).preselected}
                     active={i === messages.length - 1 && !isLoading}
                     onStart={handleStartMaterialQuiz}
+                    standard={isStaff ? standard : undefined}
                   />
                 </TutorBubble>
               ) : (
@@ -669,6 +693,22 @@ export default function ChatWindow({
               ? "You've used all of today's questions. They reset at midnight."
               : `${allowance.remaining} of ${allowance.limit} questions left today.`}
           </p>
+        )}
+        {isStaff && (
+          <div className="mx-auto mb-2 flex max-w-3xl items-center gap-2 px-1 font-ui text-xs text-[var(--muted)]">
+            <label htmlFor="chat-standard">Answer from</label>
+            <select
+              id="chat-standard"
+              value={standard}
+              onChange={(e) => setStandard(e.target.value)}
+              className="rounded-md border border-[#5B8DEF]/25 bg-[var(--surface-2)] px-2 py-1 text-[var(--text)]"
+            >
+              <option value="">All classes</option>
+              {standards.map((s) => (
+                <option key={s} value={s}>Class {s}</option>
+              ))}
+            </select>
+          </div>
         )}
         <div className="mx-auto flex max-w-3xl items-end gap-2 sm:gap-3">
           <textarea

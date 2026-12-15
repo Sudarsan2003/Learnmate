@@ -13,7 +13,7 @@ import { getQuizMaterials } from "../api/client";
 
 export const MATERIALS_TOKEN = /\[\[LEARNMATE_MATERIALS:([^\]]*)\]\]/;
 
-export default function MaterialPicker({ preselected, active, onStart }) {
+export default function MaterialPicker({ preselected, active, onStart, standard }) {
   const [materials, setMaterials] = useState(null);
   const [selected, setSelected] = useState(() => new Set(preselected));
   // Books whose chapter list is open: those with a pre-ticked chapter start open.
@@ -24,7 +24,7 @@ export default function MaterialPicker({ preselected, active, onStart }) {
 
   useEffect(() => {
     let cancelled = false;
-    getQuizMaterials()
+    getQuizMaterials(standard)
       .then((data) => !cancelled && setMaterials(data))
       .catch(
         (err) =>
@@ -34,7 +34,7 @@ export default function MaterialPicker({ preselected, active, onStart }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [standard]);
 
   // Group by subject so a long list stays scannable.
   const groups = useMemo(() => {
