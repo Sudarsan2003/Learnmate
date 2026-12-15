@@ -76,8 +76,8 @@ public class AgentOrchestrator {
 
     public ChatResponse handle(ChatRequest req, String ownerUsername, String sessionId) {
 
-        User user = userRepository.findByUsername(ownerUsername)
-                .orElseThrow(() -> new IllegalArgumentException("Unknown user"));
+        User user = scopedUser(userRepository.findByUsername(ownerUsername)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown user")), req.standard());
 
         try {
             var active = quizAttemptService.findActive(ownerUsername, sessionId);
@@ -144,9 +144,7 @@ public class AgentOrchestrator {
     }
 
     /** Materials the student can be quizzed on: [{id, name, subject}] for their school + class. */
-    public List<Map<String, String>> materialsFor(String username) {
-        User user = userRepository.findByUsername(username)
-                .orElseThrow(() -> new IllegalArgumentException("Unknown user"));
+    public List<Map<String, String>> materialsFor(User user) {
         if (profileIncomplete(user)) return List.of();
         return chunkRepository.findMaterials(user.getInstitution(), user.getStandard()).stream()
                 .map(row -> {
@@ -162,10 +160,10 @@ public class AgentOrchestrator {
      * What the quiz picker lists: each book [{id, name, subject, chapters: [{id, name}]}],
      * so a student can tick a whole book or just some of its chapters.
      */
-    public List<Map<String, Object>> quizMaterials(String username) {
-        User user = userRepository.findByUsername(username)
-                .orElseThrow(() -> new IllegalArgumentException("Unknown user"));
-        List<Map<String, String>> books = materialsFor(username);
+    public List<Map<String, Object>> quizMaterials(String username, String standard) {
+        User user = scopedUser(userRepository.findByUsername(username)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown user")), standard);
+        List<Map<String, String>> books = materialsFor(user);
         if (books.isEmpty()) return List.of();
         Map<String, List<Map<String, String>>> chaptersByBook = new java.util.HashMap<>();
         for (Chapter c : chapterCatalog.chaptersFor(user.getInstitution(), user.getStandard())) {
@@ -184,7 +182,7 @@ public class AgentOrchestrator {
     // "sourceId::chapter") to pre-tick. Any other specific topic is quizzed on the
     // passages that best match it.
     private ChatResponse offerMaterials(ChatRequest req, User user, String ownerUsername, String sessionId) {
-        List<Map<String, String>> materials = materialsFor(user.getUsername());
+        List<Map<String, String>> materials = materialsFor(user);
         if (materials.isEmpty()) {
             return new ChatResponse("No study material has been uploaded for your class yet, "
                     + "so I can't build a quiz. Ask your teacher to upload some first.", List.of(), null);
@@ -292,7 +290,7 @@ public class AgentOrchestrator {
                     List.of(), null);
         }
 
-        List<String> names = new ArrayList<>(topicNames(bookIds, user.getUsername()));
+        List<String> names = new ArrayList<>(topicNames(bookIds, user));
         chapters.forEach(c -> names.add(c.label() + " (" + c.book() + ")"));
         Chapter only = bookIds.isEmpty() && chapters.size() == 1 ? chapters.get(0) : null;
         return quizFrom(quizChunks, names.isEmpty() ? "Selected material" : String.join(", ", names), only,
@@ -362,7 +360,7 @@ public class AgentOrchestrator {
      */
     private List<RetrievedChunk> namedBySource(List<RetrievedChunk> chunks, User user) {
         Map<String, String> names = new java.util.HashMap<>();
-        for (Map<String, String> m : materialsFor(user.getUsername())) names.put(m.get("id"), m.get("name"));
+        for (Map<String, String> m : materialsFor(user)) names.put(m.get("id"), m.get("name"));
         return chunks.stream()
                 .map(c -> new RetrievedChunk(c.chunkId(), names.getOrDefault(c.sourceId(), c.sourceId()),
                         c.content(), c.score()))
@@ -370,8 +368,8 @@ public class AgentOrchestrator {
     }
 
     /** The selected books' names, for the quiz title, e.g. "Biology Ch 5, Biology Ch 6". */
-    private List<String> topicNames(List<String> materialIds, String username) {
-        return materialsFor(username).stream()
+    private List<String> topicNames(List<String> materialIds, User user) {
+        return materialsFor(user).stream()
                 .filter(m -> materialIds.contains(m.get("id")))
                 .map(m -> m.get("name"))
                 .toList();
@@ -380,8 +378,27 @@ public class AgentOrchestrator {
     // ------------------------------------------------------------------ list topics (database lookup, not similarity search)
 
     private boolean profileIncomplete(User user) {
-        return user.getInstitution() == null || user.getInstitution().isBlank()
-                || user.getStandard() == null || user.getStandard().isBlank();
+        if (user.getInstitution() == null || user.getInstitution().isBlank()) return true;
+        return !isStaff(user) && (user.getStandard() == null || user.getStandard().isBlank());
+    }
+
+    private static boolean isStaff(User user) {
+        return "TEACHER".equals(user.getRole()) || "ADMIN".equals(user.getRole());
+    }
+
+    /**
+     * Teachers and admins have no class of their own: they pick one per question, or none
+     * for every class in their school (standard ""; the repository treats it as "all").
+     * Returns a detached copy so the managed User is never changed. Students keep theirs.
+     */
+    private static User scopedUser(User user, String requestedStandard) {
+        if (!isStaff(user)) return user;
+        User copy = new User();
+        copy.setUsername(user.getUsername());
+        copy.setRole(user.getRole());
+        copy.setInstitution(user.getInstitution());
+        copy.setStandard(requestedStandard == null ? "" : requestedStandard.trim());
+        return copy;
     }
 
     private boolean isListTopicsRequest(String query) {

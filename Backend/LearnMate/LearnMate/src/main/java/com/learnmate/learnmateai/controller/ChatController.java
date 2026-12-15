@@ -73,8 +73,9 @@ public class ChatController {
     }
 
     @GetMapping("/api/chat/materials")
-    public List<Map<String, Object>> materials(Authentication auth) {
-        return orchestrator.quizMaterials(auth.getName());
+    public List<Map<String, Object>> materials(@RequestParam(value = "standard", required = false) String standard,
+                                               Authentication auth) {
+        return orchestrator.quizMaterials(auth.getName(), standard);
     }
 
     @GetMapping("/api/chat/sessions")

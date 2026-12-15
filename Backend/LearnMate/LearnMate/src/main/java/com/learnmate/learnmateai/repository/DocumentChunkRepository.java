@@ -28,7 +28,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
                 FROM document_chunks c
                 WHERE c.embedding IS NOT NULL
                   AND c.institution = :institution
-                  AND c.standard = :standard
+                  AND (:standard = '' OR c.standard = :standard)
                   AND (:subject IS NULL OR :subject = '' OR c.subject = :subject)
                 ORDER BY c.embedding <=> CAST(:queryEmbedding AS vector)
                 LIMIT :pool
@@ -40,7 +40,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
                 WHERE :keywordQuery <> ''
                   AND c.embedding IS NOT NULL
                   AND c.institution = :institution
-                  AND c.standard = :standard
+                  AND (:standard = '' OR c.standard = :standard)
                   AND (:subject IS NULL OR :subject = '' OR c.subject = :subject)
                   AND to_tsvector('english', c.content) @@ q
                 ORDER BY ts_rank_cd(to_tsvector('english', c.content), q) DESC
@@ -87,7 +87,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
     @Query("""
             SELECT DISTINCT d.subject FROM DocumentChunk d
             WHERE d.institution = :institution
-              AND d.standard = :standard
+              AND (:standard = '' OR d.standard = :standard)
             ORDER BY d.subject
             """)
     List<String> findDistinctSubjects(
@@ -100,7 +100,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
     @Query("""
             SELECT DISTINCT d.fileName FROM DocumentChunk d
             WHERE d.institution = :institution
-              AND d.standard = :standard
+              AND (:standard = '' OR d.standard = :standard)
               AND d.fileName IS NOT NULL
               AND LOWER(d.subject) LIKE LOWER(CONCAT('%', :subject, '%'))
             ORDER BY d.fileName
@@ -116,7 +116,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
     @Query("""
             SELECT DISTINCT d.fileName FROM DocumentChunk d
             WHERE d.institution = :institution
-              AND d.standard = :standard
+              AND (:standard = '' OR d.standard = :standard)
               AND d.fileName IS NOT NULL
             """)
     List<String> findAllFileNames(
@@ -128,7 +128,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
     @Query("""
             SELECT d FROM DocumentChunk d
             WHERE d.institution = :institution
-              AND d.standard = :standard
+              AND (:standard = '' OR d.standard = :standard)
               AND d.fileName = :fileName
             ORDER BY d.id
             """)
@@ -145,7 +145,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
             SELECT DISTINCT c.source_id, split_part(c.content, E'\\n', 1)
             FROM document_chunks c
             WHERE c.institution = :institution
-              AND c.standard = :standard
+              AND (:standard = '' OR c.standard = :standard)
               AND position(E'\\n' IN c.content) > 0
             """, nativeQuery = true)
     List<Object[]> findPieceHeaders(
@@ -159,7 +159,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
             SELECT c.*
             FROM document_chunks c
             WHERE c.institution = :institution
-              AND c.standard = :standard
+              AND (:standard = '' OR c.standard = :standard)
               AND c.source_id = :sourceId
               AND split_part(c.content, E'\\n', 1) = :header
             ORDER BY c.id
@@ -177,7 +177,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
     @Query("""
             SELECT d.sourceId, MAX(d.fileName), MAX(d.subject) FROM DocumentChunk d
             WHERE d.institution = :institution
-              AND d.standard = :standard
+              AND (:standard = '' OR d.standard = :standard)
             GROUP BY d.sourceId
             ORDER BY MAX(d.subject), MAX(d.fileName)
             """)
@@ -191,7 +191,7 @@ public interface DocumentChunkRepository extends JpaRepository<DocumentChunk, Lo
     @Query("""
             SELECT d FROM DocumentChunk d
             WHERE d.institution = :institution
-              AND d.standard = :standard
+              AND (:standard = '' OR d.standard = :standard)
               AND d.sourceId IN :sourceIds
             ORDER BY d.sourceId, d.id
             """)

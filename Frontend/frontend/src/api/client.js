@@ -106,6 +106,12 @@ export async function updateMyStandard(standard) {
   return data;
 }
 
+// Classes (standards) that have material in the caller's school — TEACHER/ADMIN only.
+export async function getChatStandards() {
+  const { data } = await api.get("/api/documents/standards");
+  return data;
+}
+
 export async function sendChatMessage(request) {
   const { data } = await api.post("/api/chat", request);
   return data;
@@ -162,8 +168,8 @@ export async function getChatQuizResult(id) {
 // Study material the student can pick for a chat quiz, scoped server-side to
 // their own school + class: [{ id, name, subject }]. Send the chosen ids as
 // `materialIds` with sendChatMessage to build the quiz from just those.
-export async function getQuizMaterials() {
-  const { data } = await api.get("/api/chat/materials");
+export async function getQuizMaterials(standard) {
+  const { data } = await api.get("/api/chat/materials", { params: standard ? { standard } : {} });
   return data;
 }
 
