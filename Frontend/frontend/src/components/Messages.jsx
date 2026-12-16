@@ -60,13 +60,15 @@ function mergeById(prev, fresh) {
 const roleLine = (p) =>
   p.role === "USER" ? (p.standard ? `Student · Class ${p.standard}` : "Student") : ROLE_LABEL[p.role] ?? "";
 
-const initials = (name) =>
-  (name || "?")
-    .split(/[\s._]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0].toUpperCase())
-    .join("");
+// "Anil Kumar" -> AK; a single word gives its first two letters ("Manideep" -> MA),
+// or its capitals when it has two or more ("AMadhavarao" -> AM).
+const initials = (name) => {
+  const words = (name || "?").split(/[\s._]+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  const word = words[0] ?? "?";
+  const caps = word.match(/[A-Z]/g);
+  return (caps && caps.length >= 2 ? caps.slice(0, 2).join("") : word.slice(0, 2)).toUpperCase();
+};
 
 function Avatar({ person, size = 36 }) {
   const staff = person.role && person.role !== "USER";
@@ -571,7 +573,7 @@ function Thread({ person, currentUsername, onBack, onSent }) {
 
 // Messages with a date divider per day; consecutive ones from the same sender sit
 // closer together and only the last of a run gets the "tail" corner and the time.
-function MessageList({ items, isMine }) {
+function MessageList({ items, isMine, senderOf }) {
   return (
     <div>
       {items.map((m, i) => {
@@ -587,7 +589,14 @@ function MessageList({ items, isMine }) {
                 <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-[11px] font-medium text-[var(--muted)]">{dayLabel(m.createdAt)}</span>
               </div>
             )}
-            <Bubble message={m} mine={isMine(m)} tail={lastOfRun} className={sameAsPrev ? "mt-0.5" : "mt-2.5"} />
+            <Bubble
+              message={m}
+              mine={isMine(m)}
+              tail={lastOfRun}
+              sender={senderOf?.(m)}
+              showName={!sameAsPrev}
+              className={sameAsPrev ? "mt-0.5" : "mt-2.5"}
+            />
           </div>
         );
       })}
@@ -595,11 +604,24 @@ function MessageList({ items, isMine }) {
   );
 }
 
-function Bubble({ message, mine, tail = true, className = "" }) {
+// `sender` (when given, e.g. in the admin's read-only view) names who wrote each message:
+// an initials avatar beside the bubble and the name + role above the first of a run.
+function Bubble({ message, mine, tail = true, className = "", sender, showName = false }) {
   return (
-    <div className={`flex ${mine ? "justify-end" : "justify-start"} ${className}`} style={{ animation: "message-in 240ms cubic-bezier(0.22,1,0.36,1) both" }}>
+    <div
+      className={`flex items-end gap-2 ${mine ? "flex-row-reverse" : ""} ${className}`}
+      style={{ animation: "message-in 240ms cubic-bezier(0.22,1,0.36,1) both" }}
+    >
+      {sender && (tail ? <Avatar person={sender} size={30} /> : <span className="w-[30px] flex-shrink-0" aria-hidden="true" />)}
+      <div className={`flex min-w-0 max-w-[80%] flex-col sm:max-w-[70%] ${mine ? "items-end" : "items-start"}`}>
+        {sender && showName && (
+          <span className="mb-0.5 flex items-center gap-1.5 px-1 text-[11.5px] font-semibold text-[var(--muted)]">
+            {sender.fullName || sender.username}
+            <RolePill person={sender} />
+          </span>
+        )}
       <div
-        className={`max-w-[80%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm sm:max-w-[70%] ${
+        className={`rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm ${
           mine
             ? `${tail ? "rounded-br-md" : ""} bg-gradient-to-br from-[#6E9BFF] to-[#3A5FCB] text-white`
             : `${tail ? "rounded-bl-md" : ""} border border-[var(--divider)] bg-[var(--surface-2)] text-[var(--text)]`
@@ -612,6 +634,7 @@ function Bubble({ message, mine, tail = true, className = "" }) {
             {mine && (message.readAt ? <CheckCheck size={13} aria-label="Seen" /> : <Check size={13} aria-label="Sent" />)}
           </p>
         )}
+      </div>
       </div>
     </div>
   );
@@ -705,14 +728,22 @@ function SchoolReview({ owner }) {
                     onClick={() => setOpen({ school, conversation: c })}
                     className={`w-full px-4 py-3 text-left hover:bg-[#5B8DEF]/8 ${open === c ? "bg-[#5B8DEF]/12" : ""}`}
                   >
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-[var(--text)]">
-                        {c.a.fullName} ↔ {c.b.fullName}
+                    <span className="flex items-center gap-3">
+                      <span className="flex flex-shrink-0 -space-x-2">
+                        <Avatar person={c.a} size={34} />
+                        <Avatar person={c.b} size={34} />
                       </span>
-                      <span className="flex-shrink-0 text-[11px] text-[var(--dim)]">{timeOf(c.lastAt)}</span>
-                    </span>
-                    <span className="block truncate text-[12.5px] text-[var(--muted)]">
-                      {c.messageCount} message{c.messageCount === 1 ? "" : "s"} · {c.lastMessage}
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-sm font-medium text-[var(--text)]">
+                            {c.a.fullName} <span className="text-[var(--dim)]">↔</span> {c.b.fullName}
+                          </span>
+                          <span className="flex-shrink-0 text-[11px] text-[var(--dim)]">{timeOf(c.lastAt)}</span>
+                        </span>
+                        <span className="block truncate text-[12.5px] text-[var(--muted)]">
+                          {c.messageCount} message{c.messageCount === 1 ? "" : "s"} · {c.lastMessage}
+                        </span>
+                      </span>
                     </span>
                   </button>
                 </li>
@@ -731,16 +762,28 @@ function SchoolReview({ owner }) {
                 <button type="button" onClick={() => setOpen(null)} aria-label="Back" className="rounded-full p-1.5 text-[var(--muted)] hover:bg-[var(--surface-2)] md:hidden">
                   <ArrowLeft size={18} />
                 </button>
-                <p className="min-w-0 truncate text-sm font-semibold text-[var(--text)]">
-                  {open.a.fullName} <span className="font-normal text-[var(--muted)]">({roleLine(open.a)})</span> ↔{" "}
-                  {open.b.fullName} <span className="font-normal text-[var(--muted)]">({roleLine(open.b)})</span>
-                </p>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+                  {[open.a, open.b].map((p, i) => (
+                    <span key={p.username} className="flex min-w-0 items-center gap-2">
+                      {i === 1 && <span className="text-[var(--dim)]" aria-hidden="true">↔</span>}
+                      <Avatar person={p} size={32} />
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold text-[var(--text)]">{p.fullName}</span>
+                        <RolePill person={p} />
+                      </span>
+                    </span>
+                  ))}
+                </div>
               </header>
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-4 sm:px-5">
                 {thread === null ? (
                   <p className="text-sm text-[var(--muted)]">Loading…</p>
                 ) : (
-                  <MessageList items={thread} isMine={(m) => m.from === open.a.username} />
+                  <MessageList
+                    items={thread}
+                    isMine={(m) => m.from === open.a.username}
+                    senderOf={(m) => (m.from === open.a.username ? open.a : open.b)}
+                  />
                 )}
               </div>
             </>
