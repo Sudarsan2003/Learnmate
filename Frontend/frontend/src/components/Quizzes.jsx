@@ -40,12 +40,27 @@ import {
   getMyCreatedQuizzes,
   getMyResults,
   getMyAttemptDetail,
-  scanQuizQuestions,
   getQuizChapters,
 } from "../api/client";
 import Leaderboard from "./Leaderboard";
 import Confetti, { isCelebrationScore } from "./Confetti";
 import PracticeQuizzes from "./PracticeQuizzes";
+import {
+  addScanPhoto,
+  clearQuizAnswers,
+  clearQuizDraft,
+  forgetScanRun,
+  listQuizDrafts,
+  loadQuizAnswers,
+  loadQuizDraft,
+  newDraftId,
+  pendingScans,
+  removeDraftScans,
+  removeScanPhoto,
+  runScan,
+  saveQuizAnswers,
+  saveQuizDraft,
+} from "./quizStorage";
 
 // Used to hand a quiz explanation off to the chat page. ChatWindow reads
 // this once on mount, drops it into the conversation, and clears it, so
@@ -70,37 +85,11 @@ const EMPTY_MANUAL_QUESTION = () => ({
   correctOption: "A",
 });
 
-// The quiz being written is saved in the browser as the teacher types, so a
-// page reload doesn't wipe it. On phones, opening the camera for "Scan
-// questions" can make the browser reload the tab, which used to lose every
-// question scanned so far. One draft per user; cleared once the quiz is created.
-const quizDraftKey = (username) => `learnmate_quiz_draft:${username ?? ""}`;
-const QUIZ_VIEW_KEY = "learnmate_quiz_view";
-
-function loadQuizDraft(username) {
-  try {
-    const draft = JSON.parse(localStorage.getItem(quizDraftKey(username)) ?? "null");
-    return draft && typeof draft === "object" ? draft : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveQuizDraft(username, draft) {
-  try {
-    localStorage.setItem(quizDraftKey(username), JSON.stringify(draft));
-  } catch {
-    // Storage full or blocked: keep working, the draft just isn't saved.
-  }
-}
-
-function clearQuizDraft(username) {
-  try {
-    localStorage.removeItem(quizDraftKey(username));
-  } catch {
-    // ignore
-  }
-}
+// Which quiz screen was open, so a reload returns to it. On phones, opening the
+// camera for "Scan questions" can make the browser reload the tab.
+const QUIZ_VIEW_KEY = "learnmate_quiz_view"; // "create" | "take"
+const QUIZ_DRAFT_ID_KEY = "learnmate_quiz_draft_id";
+const QUIZ_TAKING_KEY = "learnmate_quiz_taking";
 
 function readSessionValue(key) {
   try {
@@ -122,14 +111,24 @@ function writeSessionValue(key, value) {
 export default function Quizzes({ currentUsername, role, onAskLearnMate }) {
   const canManage = role === "ADMIN" || role === "TEACHER";
   // "list" (default) | "create" | "take" | "results"
-  // Reopen the create form after a reload if that's where the teacher was.
-  const [view, setView] = useState(() =>
-    canManage && readSessionValue(QUIZ_VIEW_KEY) === "create" ? "create" : "list"
+  // Reopen the form or the quiz being taken after a reload.
+  const [activeQuizId, setActiveQuizId] = useState(() =>
+    canManage ? null : Number(readSessionValue(QUIZ_TAKING_KEY)) || null
   );
+  const [draftId, setDraftId] = useState(
+    () => readSessionValue(QUIZ_DRAFT_ID_KEY) ?? listQuizDrafts(currentUsername)[0]?.id ?? newDraftId()
+  );
+  const [view, setView] = useState(() => {
+    const saved = readSessionValue(QUIZ_VIEW_KEY);
+    if (canManage && saved === "create") return "create";
+    if (!canManage && saved === "take" && activeQuizId) return "take";
+    return "list";
+  });
   useEffect(() => {
-    writeSessionValue(QUIZ_VIEW_KEY, view === "create" ? "create" : null);
-  }, [view]);
-  const [activeQuizId, setActiveQuizId] = useState(null);
+    writeSessionValue(QUIZ_VIEW_KEY, view === "create" || view === "take" ? view : null);
+    writeSessionValue(QUIZ_DRAFT_ID_KEY, view === "create" ? draftId : null);
+    writeSessionValue(QUIZ_TAKING_KEY, view === "take" ? activeQuizId : null);
+  }, [view, draftId, activeQuizId]);
   // Students switch between quizzes they can still take and quizzes
   // they've already submitted (with marks + date).
   const [studentTab, setStudentTab] = useState("available"); // "available" | "results"
@@ -191,7 +190,14 @@ export default function Quizzes({ currentUsername, role, onAskLearnMate }) {
         {view === "list" && canManage && (
           <AdminDashboard
             currentUsername={currentUsername}
-            onCreate={() => setView("create")}
+            onCreate={() => {
+              setDraftId(newDraftId());
+              setView("create");
+            }}
+            onOpenDraft={(id) => {
+              setDraftId(id);
+              setView("create");
+            }}
             onViewResults={(id) => {
               setActiveQuizId(id);
               setView("results");
@@ -253,6 +259,8 @@ export default function Quizzes({ currentUsername, role, onAskLearnMate }) {
 
         {view === "create" && canManage && (
           <CreateQuizForm
+            key={draftId}
+            draftId={draftId}
             role={role}
             currentUsername={currentUsername}
             onCreated={() => setView("list")}
@@ -262,6 +270,7 @@ export default function Quizzes({ currentUsername, role, onAskLearnMate }) {
         {view === "take" && activeQuizId && (
           <TakeQuiz
             quizId={activeQuizId}
+            currentUsername={currentUsername}
             onDone={() => setView("list")}
             onAskLearnMate={onAskLearnMate}
           />
@@ -294,7 +303,75 @@ function StatCard({ label, value, tone }) {
 
 /* ---------------------------------- admin dashboard ---------------------------------- */
 
-function AdminDashboard({ currentUsername, onCreate, onViewResults }) {
+function DraftList({ currentUsername, onOpen }) {
+  const [drafts, setDrafts] = useState(() => listQuizDrafts(currentUsername));
+  const [confirmingId, setConfirmingId] = useState(null);
+
+  const remove = (id) => {
+    clearQuizDraft(currentUsername, id);
+    removeDraftScans(id);
+    setDrafts(listQuizDrafts(currentUsername));
+    setConfirmingId(null);
+  };
+
+  if (drafts.length === 0) return null;
+  return (
+    <div className="mb-7">
+      <h2 className="section-title mb-1">
+        <span className="inline-block h-[5px] w-[5px] rounded-full bg-[#F2B84B]" />
+        Drafts ({drafts.length})
+      </h2>
+      <p className="mb-3 text-[12.5px] text-[var(--dim)]">Saved in this browser only. Students can't see them.</p>
+      <div className="flex flex-col gap-2">
+        {drafts.map((d) => {
+          const count = d.manualQuestions?.length ?? 0;
+          return (
+            <div
+              key={d.id}
+              className="lm-row flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-[var(--divider)] bg-[var(--surface)]/60 px-4 py-3"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm text-[var(--text)]">{d.title?.trim() || "Untitled quiz"}</p>
+                <p className="mt-0.5 text-xs text-[var(--dim)]">
+                  {d.standard ? `Standard ${d.standard} · ` : ""}
+                  {count} {count === 1 ? "question" : "questions"} · Edited {formatDate(d.updatedAt)}
+                </p>
+              </div>
+              <div className="flex flex-shrink-0 items-center gap-2 text-[12.5px]">
+                {confirmingId === d.id ? (
+                  <>
+                    <button type="button" onClick={() => remove(d.id)} className="font-semibold text-[var(--error-text)] hover:underline">
+                      Delete draft
+                    </button>
+                    <button type="button" onClick={() => setConfirmingId(null)} className="text-[var(--muted)] hover:underline">
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingId(d.id)}
+                      aria-label={`Delete draft ${d.title?.trim() || "Untitled quiz"}`}
+                      className="p-1.5 text-[var(--muted)] hover:text-[var(--error-text)]"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                    <button type="button" onClick={() => onOpen(d.id)} className="rounded-md border border-[#4F7CFF]/30 px-3 py-1.5 font-medium text-[var(--text)] hover:border-[#4F7CFF]/60">
+                      Continue
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function AdminDashboard({ currentUsername, onCreate, onOpenDraft, onViewResults }) {
   const [quizzes, setQuizzes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [closingId, setClosingId] = useState(null);
@@ -389,6 +466,8 @@ function AdminDashboard({ currentUsername, onCreate, onViewResults }) {
           {error}
         </div>
       )}
+
+      <DraftList currentUsername={currentUsername} onOpen={onOpenDraft} />
 
       <h2 className="section-title mb-3">
         <span className="inline-block h-[5px] w-[5px] rounded-full bg-[#2DD4BF] shadow-[0_0_6px_1px_rgba(45,212,191,0.6)]" />
@@ -528,11 +607,11 @@ function AdminDashboard({ currentUsername, onCreate, onViewResults }) {
 
 /* ---------------------------------- create quiz ---------------------------------- */
 
-function CreateQuizForm({ role, currentUsername, onCreated }) {
+function CreateQuizForm({ draftId, role, currentUsername, onCreated }) {
   const isAdmin = role === "ADMIN";
   // Read the saved draft once, before the first render, so every field below
   // starts from it.
-  const [draft] = useState(() => loadQuizDraft(currentUsername));
+  const [draft] = useState(() => loadQuizDraft(currentUsername, draftId));
   const fromDraft = (field, fallback) => (typeof draft?.[field] === typeof fallback ? draft[field] : fallback);
   const [title, setTitle] = useState(() => fromDraft("title", ""));
   const [subject, setSubject] = useState(() => fromDraft("subject", ""));
@@ -560,24 +639,30 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
   // Optional textbook chapter: shown in weak-chapter reports, and AI questions come from it.
   const [chapterId, setChapterId] = useState(() => fromDraft("chapterId", ""));
 
+  // "Scan Questions": photos being read right now (more than one only when
+  // several were left unfinished by a reload).
+  const [scanCount, setScanCount] = useState(0);
+  const scanning = scanCount > 0;
+
   // Save everything typed or scanned so far on every change.
   const hasContent = Boolean(
-    title || subject || standard || institution || opensAt || closesAt || durationMinutes ||
+    scanning || title || subject || standard || institution || opensAt || closesAt || durationMinutes ||
       aiGenerateCount || chapterId || mode !== "OPEN" || manualQuestions.length
   );
   const [restoredDraft, setRestoredDraft] = useState(() => Boolean(draft));
   useEffect(() => {
     if (!hasContent) {
-      clearQuizDraft(currentUsername);
+      clearQuizDraft(currentUsername, draftId);
       return;
     }
-    saveQuizDraft(currentUsername, {
+    saveQuizDraft(currentUsername, draftId, {
       title, subject, standard, institution, mode, opensAt, closesAt,
       durationMinutes, manualQuestions, aiGenerateCount, chapterId,
     });
-  }, [currentUsername, hasContent, title, subject, standard, institution, mode, opensAt, closesAt,
+  }, [currentUsername, draftId, hasContent, title, subject, standard, institution, mode, opensAt, closesAt,
     durationMinutes, manualQuestions, aiGenerateCount, chapterId]);
 
+  const scanRunRef = useRef(0);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const discardDraft = () => {
     setTitle("");
@@ -593,7 +678,10 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
     setChapterId("");
     setConfirmingDiscard(false);
     setRestoredDraft(false);
-    clearQuizDraft(currentUsername);
+    scanRunRef.current++; // ignore a scan that is still running
+    setScanCount(0);
+    removeDraftScans(draftId);
+    clearQuizDraft(currentUsername, draftId);
   };
   const [chapterOptions, setChapterOptions] = useState({ key: "", list: [] });
   const chapterKey = standard && (!isAdmin || institution.trim()) ? `${institution.trim()}|${standard}` : "";
@@ -614,9 +702,6 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
   }, {});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
-  // "Scan Questions" — photograph handwritten/printed questions, get back
-  // structured MCQs, drop them straight into manualQuestions for review.
-  const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState(null);
   const [scanNotice, setScanNotice] = useState(null);
   const scanFileInputRef = useRef(null);
@@ -670,17 +755,15 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
 
   const handleScanButtonClick = () => scanFileInputRef.current?.click();
 
-  const handleScanFileSelected = async (e) => {
-    const file = e.target.files?.[0];
-    // Reset the input so selecting the same file again still fires onChange.
-    e.target.value = "";
-    if (!file) return;
-
-    setScanError(null);
-    setScanNotice(null);
-    setScanning(true);
+  // Photograph handwritten/printed questions, get back structured MCQs, and drop
+  // them straight into manualQuestions for review.
+  const readPhoto = useCallback(async (scan, run) => {
+    const current = () => scanRunRef.current === run;
+    if (!current()) return;
+    setScanCount((n) => n + 1);
     try {
-      const scanned = await scanQuizQuestions(file);
+      const scanned = await runScan(scan);
+      if (!current()) return; // form closed: reopening the draft picks up this result
       const asManualQuestions = scanned.map((q) => ({
         ...EMPTY_MANUAL_QUESTION(),
         questionText: q.questionText ?? "",
@@ -696,11 +779,45 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
           ? "No questions were found in that photo."
           : `Added ${asManualQuestions.length} ${asManualQuestions.length === 1 ? "question" : "questions"} from your photo. Review them before creating the quiz.`
       );
+      removeScanPhoto(scan.id);
     } catch (err) {
-      setScanError(err.response?.data?.message ?? "Could not read questions from that image.");
+      forgetScanRun(scan.id);
+      // No reply (connection dropped, or the page is reloading) or login expired:
+      // keep the photo so it is read again when the draft is reopened.
+      const keep = !err.response || err.response.status === 401;
+      if (!keep) removeScanPhoto(scan.id);
+      if (!current()) return;
+      setScanError(
+        err.response?.data?.message ??
+          (keep
+            ? "The connection dropped while reading your photo. Refresh the page to try that photo again."
+            : "Could not read questions from that image.")
+      );
     } finally {
-      setScanning(false);
+      if (current()) setScanCount((n) => n - 1);
     }
+  }, []);
+
+  // Pick up photos that were still being read when the page was reloaded or the draft closed.
+  useEffect(() => {
+    const run = ++scanRunRef.current;
+    pendingScans(draftId).then((scans) => scans.forEach((scan) => readPhoto(scan, run)));
+    return () => {
+      scanRunRef.current++;
+      setScanCount(0);
+    };
+  }, [draftId, readPhoto]);
+
+  const handleScanFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    // Reset the input so selecting the same file again still fires onChange.
+    e.target.value = "";
+    if (!file) return;
+
+    setScanError(null);
+    setScanNotice(null);
+    const run = scanRunRef.current;
+    readPhoto(await addScanPhoto(draftId, file), run);
   };
 
   const toIsoOrNull = (localValue) => (localValue ? new Date(localValue).toISOString() : null);
@@ -763,7 +880,8 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
         chapterId: chapters.some((c) => c.id === chapterId) ? chapterId : null,
       };
       const quiz = await createQuiz(payload);
-      clearQuizDraft(currentUsername);
+      clearQuizDraft(currentUsername, draftId);
+      removeDraftScans(draftId);
       onCreated(quiz);
     } catch (err) {
       setError(err.response?.data?.message ?? "Could not create the quiz.");
@@ -784,7 +902,7 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--divider)] bg-[var(--surface)]/60 px-3 py-2 text-[12.5px] text-[var(--muted)]">
           <span>
             {restoredDraft ? "Continuing your saved draft. " : ""}
-            Your quiz is saved as you work, so a page refresh won't lose it.
+            Saved as a draft as you work. You can go back and finish it later from Drafts.
           </span>
           {confirmingDiscard ? (
             <span className="flex items-center gap-2">
@@ -1060,7 +1178,7 @@ function CreateQuizForm({ role, currentUsername, onCreated }) {
         </span>
       </div>
 
-      <button type="submit" disabled={submitting} className="lm-btn-primary">
+      <button type="submit" disabled={submitting || scanning} className="lm-btn-primary">
         {submitting && <Loader2 size={14} className="animate-spin" />}
         Create quiz
       </button>
@@ -1479,10 +1597,11 @@ function formatCountdown(totalSeconds) {
   return `${mm}:${String(ss).padStart(2, "0")}`;
 }
 
-function TakeQuiz({ quizId, onDone, onAskLearnMate }) {
+function TakeQuiz({ quizId, currentUsername, onDone, onAskLearnMate }) {
   const [quizTitle, setQuizTitle] = useState("");
   const [questions, setQuestions] = useState(null);
-  const [answers, setAnswers] = useState({}); // questionId -> "A".."D"
+  // questionId -> "A".."D"; kept in the browser until submitted, so a refresh restores them.
+  const [answers, setAnswers] = useState(() => loadQuizAnswers(currentUsername, quizId));
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -1519,7 +1638,9 @@ function TakeQuiz({ quizId, onDone, onAskLearnMate }) {
 
   const selectAnswer = (questionId, option) => {
     setConfirmSubmit(false);
-    setAnswers((a) => ({ ...a, [questionId]: option }));
+    const next = { ...answers, [questionId]: option };
+    setAnswers(next);
+    saveQuizAnswers(currentUsername, quizId, next);
   };
 
   const handleSubmit = useCallback(async () => {
@@ -1531,13 +1652,15 @@ function TakeQuiz({ quizId, onDone, onAskLearnMate }) {
         selectedOption,
       }));
       const res = await submitQuiz(quizId, answerList);
+      clearQuizAnswers(currentUsername, quizId);
+      writeSessionValue(QUIZ_VIEW_KEY, null); // submitted: a refresh goes to the list, not back in
       setResult(res);
     } catch (err) {
       setError(err.response?.data?.message ?? "Could not submit this quiz.");
     } finally {
       setSubmitting(false);
     }
-  }, [answers, quizId]);
+  }, [answers, quizId, currentUsername]);
 
   // Countdown ticker — recomputed from the fixed server deadline every
   // second (rather than counting down a local number) so it stays correct
@@ -1560,7 +1683,7 @@ function TakeQuiz({ quizId, onDone, onAskLearnMate }) {
     return () => clearInterval(interval);
   }, [deadline, result, submitting, handleSubmit]);
 
-  // Warn before the tab is closed/refreshed mid-quiz so answers aren't lost.
+  // Warn before the tab is closed/refreshed mid-quiz: answers are kept, but the timer keeps running.
   const quizInProgress = !!questions && !result;
   useEffect(() => {
     if (!quizInProgress) return;
