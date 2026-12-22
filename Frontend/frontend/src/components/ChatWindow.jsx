@@ -2,11 +2,12 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
-import { Orbit, Menu, Sparkles, Plus, Copy, Check, RotateCcw, Square, ArrowDown, LayoutDashboard, Gamepad2, ClipboardList, MessageCircle, BookOpen } from "lucide-react";
+import { Orbit, Menu, Sparkles, Plus, Copy, Check, RotateCcw, Square, ArrowDown, LayoutDashboard, Gamepad2, ClipboardList, MessageCircle, BookOpen, Mic, Volume2, VolumeX } from "lucide-react";
 import { sendChatMessage, getSessionHistory, getChatLimit, getChatStandards } from "../api/client";
 import ProfileMenu from "./ProfileMenu";
 import AmbientBackground from "./AmbientBackground";
 import { useTypewriter } from "./Usetypewriter";
+import { VOICE_LANGS, useReadAloud, useVoiceInput } from "./voice";
 import ThemeToggle from "./ThemeToggle";
 import ChatQuiz, { QUIZ_TOKEN } from "./ChatQuiz";
 import NotificationBell from "./NotificationBell";
@@ -65,6 +66,7 @@ function QuizBubble({ attemptId }) {
 function TutorBubble({ text, isNew, citations, isError, onCopy, copied, onRegenerate, canRegenerate, children }) {
   const { shown, done } = useTypewriter(text, { active: isNew, speed: 12 });
   const [showSources, setShowSources] = useState(false);
+  const voice = useReadAloud(text);
 
   return (
     <div
@@ -103,6 +105,21 @@ function TutorBubble({ text, isNew, citations, isError, onCopy, copied, onRegene
               ))}
             </ul>
           )}
+        </div>
+      )}
+
+      {done && !isError && onCopy && voice.supported && (
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={voice.speaking ? voice.stop : voice.speak}
+            aria-label={voice.speaking ? "Stop reading" : "Read answer aloud"}
+            className="flex items-center gap-1.5 rounded-full border border-[#5B8DEF]/25 px-3 py-1 font-ui text-xs text-[var(--muted)] transition-colors hover:border-[#5B8DEF]/60 hover:text-[var(--text)]"
+          >
+            {voice.speaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            {voice.speaking ? "Stop" : "Listen"}
+          </button>
+          {voice.error && <p className="mt-1 font-ui text-xs text-[var(--error-text)]" role="status">{voice.error}</p>}
         </div>
       )}
 
@@ -322,6 +339,10 @@ export default function ChatWindow({
     }
   }, [messages, isLoading, isAtBottom]);
 
+  const mic = useVoiceInput(setInput);
+  const cancelMic = mic.cancel;
+  useEffect(() => cancelMic, [sessionId, cancelMic]); // don't carry dictation into another chat
+
   // Grow the composer with its content (up to ~10rem) so long questions
   // aren't stuck in a one-line box; shrinks back once the input is cleared.
   useEffect(() => {
@@ -447,6 +468,7 @@ export default function ChatWindow({
   async function handleSend() {
     const query = input.trim();
     if (!query || isLoading) return;
+    mic.cancel();
 
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "learner", text: query }]);
     setInput("");
@@ -710,6 +732,27 @@ export default function ChatWindow({
             </select>
           </div>
         )}
+        {mic.supported && (
+          <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-2 px-1 font-ui text-xs text-[var(--muted)]">
+            <label htmlFor="voice-lang">I speak</label>
+            <select
+              id="voice-lang"
+              value={mic.lang}
+              onChange={(e) => {
+                mic.cancel();
+                mic.setLang(e.target.value);
+              }}
+              className="rounded-md border border-[#5B8DEF]/25 bg-[var(--surface-2)] px-2 py-1 text-[var(--text)]"
+            >
+              {VOICE_LANGS.map((l) => (
+                <option key={l.code} value={l.code}>{l.label}</option>
+              ))}
+            </select>
+            <span role="status" className={mic.error ? "text-[var(--error-text)]" : ""}>
+              {mic.error || (mic.listening ? "Listening… tap the mic to stop, then Ask." : "")}
+            </span>
+          </div>
+        )}
         <div className="mx-auto flex max-w-3xl items-end gap-2 sm:gap-3">
           <textarea
             ref={textareaRef}
@@ -720,6 +763,22 @@ export default function ChatWindow({
             rows={1}
             className="max-h-40 min-w-0 flex-1 resize-none overflow-y-auto rounded-2xl border border-[#5B8DEF]/20 bg-[var(--surface-2)]/60 px-4 py-3 font-ui text-[16px] text-[var(--text)] placeholder:text-[var(--muted)]/50 transition-shadow sm:text-sm focus:border-[#6A4DE0]/50 focus:shadow-[0_0_0_3px_rgba(106,77,224,0.12)] focus:outline-none"
           />
+          {mic.supported && (
+            <button
+              type="button"
+              onClick={() => (mic.listening ? mic.stop() : mic.start(input))}
+              aria-label={mic.listening ? "Stop listening" : "Ask by voice"}
+              aria-pressed={mic.listening}
+              title={mic.listening ? "Stop listening" : "Ask by voice"}
+              className={`flex h-[46px] w-[46px] flex-shrink-0 items-center justify-center rounded-full border transition-colors ${
+                mic.listening
+                  ? "animate-pulse border-[#FF6B81] bg-[#FF6B81] text-white"
+                  : "border-[#5B8DEF]/40 bg-[var(--surface-2)] text-[var(--text)] hover:border-[#6A4DE0]"
+              }`}
+            >
+              <Mic size={18} />
+            </button>
+          )}
           {isLoading ? (
             <button
               onClick={handleStop}
