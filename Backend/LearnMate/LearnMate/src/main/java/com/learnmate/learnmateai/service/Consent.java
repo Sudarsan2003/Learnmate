@@ -11,8 +11,8 @@ import java.time.Instant;
  */
 public final class Consent {
 
-    /** The effective date printed on the Privacy Policy and Terms pages. */
-    public static final String VERSION = "2026-11-10";
+    /** The latest effective date printed on the Privacy Policy or Terms page. */
+    public static final String VERSION = "2026-12-22";
 
     public static final String BY_PARENT = "PARENT";
     public static final String BY_SCHOOL = "SCHOOL";
