@@ -221,8 +221,10 @@ public class LearningAgent {
      *     follow-up without repeating the request.
      */
     private String buildLanguageGuidance(String query, List<ChatMessage> history) {
+        // Only a short follow-up ("simpler please") keeps the last question's language; a full
+        // question is answered in its own, so a student can switch from Telugu back to English.
         String combined = query;
-        if (history != null && !history.isEmpty()) {
+        if (query.trim().split("\\s+").length <= 4 && history != null && !history.isEmpty()) {
             String last = history.stream()
                     .filter(m -> "learner".equals(m.getRole()))
                     .reduce((first, second) -> second)
